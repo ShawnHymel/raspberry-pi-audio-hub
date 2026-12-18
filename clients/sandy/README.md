@@ -175,6 +175,40 @@ routes through ALSA's plug layer, which can resample.
 `sandy` should now appear in the hub's web UI at `http://<hub>:1780` with its
 own volume control.
 
+**Audio is done at this point.** The remaining steps are optional.
+
+### 8. Cabinet fan control (optional)
+
+If this client sits in a closed cabinet with the AVR, see
+[fan-control.md](fan-control.md) for wiring, the `config.txt` additions, and
+the control logic. In brief:
+
+```bash
+# Dependencies and virtualenv
+sudo apt install -y python3-gpiozero python3-lgpio python3-venv i2c-tools
+mkdir -p ~/fan_ctl && cd ~/fan_ctl
+python3 -m venv --system-site-packages .venv
+source .venv/bin/activate
+pip install smbus2 rpi-hardware-pwm
+
+# The controller
+cp /path/to/repo/clients/sandy/fan_ctl.py ~/fan_ctl/
+python ~/fan_ctl/fan_ctl.py          # test in the foreground first
+
+# The service
+sudo cp /path/to/repo/clients/sandy/fan-ctl.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now fan-ctl
+journalctl -u fan-ctl -f
+```
+
+The `config.txt` entries for I2C and PWM are already in step 2 above, so no
+further reboot is needed.
+
+> `fan-ctl.service` hardcodes `/home/sgmustadio/fan_ctl/.venv/bin/python`.
+> Edit it if your username or install path differs — systemd does not expand
+> `~` and does not source a shell.
+
 ---
 
 ## Network

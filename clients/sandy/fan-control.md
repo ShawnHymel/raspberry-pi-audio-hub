@@ -133,31 +133,84 @@ pip install smbus2 rpi-hardware-pwm
 `--system-site-packages` lets the venv see the apt-installed `gpiozero` and
 `lgpio`, which are better from apt than from pip on a Pi.
 
-Copy `fan_ctl.py` to `~/fan_ctl/`, then test before making it a service:
+### Copy in the controller
+
+Clone the repo onto the Pi, or `scp` the two files across:
 
 ```bash
+# On the Pi
+git clone https://github.com/<you>/<repo>.git ~/repo
+cp ~/repo/clients/sandy/fan_ctl.py ~/fan_ctl/
+```
+
+```powershell
+# Or from another machine
+scp clients/sandy/fan_ctl.py     sgmustadio@sandy.local:~/fan_ctl/
+scp clients/sandy/fan-ctl.service sgmustadio@sandy.local:~/
+```
+
+### Test before installing the service
+
+```bash
+cd ~/fan_ctl && source .venv/bin/activate
 python fan_ctl.py
 ```
 
-Pinch the sensor to drive it past the low threshold. Fans should kick briefly
-to 100%, settle to 50%, and the LED should light dim. `Ctrl-C` releases the
-PWM and LED cleanly.
+Pinch the sensor to drive it past the low threshold. The fans should kick
+briefly to 100%, settle to 50%, and the LED should light dim. `Ctrl-C`
+releases the PWM and LED cleanly via the `finally` block.
 
-### Service
+For a quicker test loop, temporarily lower the thresholds and timings — with
+`INTERVAL = 5` and the default `MIN_DWELL = 60`, a de-escalation takes twelve
+readings to arrive and it looks like nothing is happening:
 
-Copy `fan-ctl.service` to `/etc/systemd/system/`, adjusting the paths if your
-username differs:
+```python
+LOW_ON,  LOW_OFF  = 27.0, 25.0
+HIGH_ON, HIGH_OFF = 28.0, 26.0
+INTERVAL   = 5
+MIN_DWELL  = 15
+```
+
+Put them back before installing the service.
+
+### Install the service
 
 ```bash
-sudo cp fan-ctl.service /etc/systemd/system/
+sudo cp ~/repo/clients/sandy/fan-ctl.service /etc/systemd/system/
+sudo nano /etc/systemd/system/fan-ctl.service     # check the ExecStart paths
 sudo systemctl daemon-reload
 sudo systemctl enable --now fan-ctl
+systemctl status fan-ctl
 journalctl -u fan-ctl -f
 ```
 
-`User=root` is needed for the PWM sysfs exports. The `ExecStart` path points
-directly at the venv's interpreter because systemd does not source anything —
-there is no activation step.
+Two things about the unit file:
+
+- **`ExecStart` is an absolute path to the venv's interpreter.** systemd does
+  not expand `~`, does not source a shell, and has no concept of an activated
+  virtualenv. The path hardcodes the username — edit it if yours differs.
+- **`User=root`** is needed for the PWM sysfs exports under `/sys/class/pwm`.
+  Avoidable with a udev rule, but not worth the complexity on a
+  single-purpose machine.
+
+Verify it survives a reboot:
+
+```bash
+sudo reboot
+# then
+systemctl is-enabled fan-ctl      # enabled
+systemctl is-active fan-ctl       # active
+```
+
+### Updating the script later
+
+```bash
+cp ~/repo/clients/sandy/fan_ctl.py ~/fan_ctl/
+sudo systemctl restart fan-ctl
+```
+
+A `restart` is required — editing the file does nothing to the running
+process.
 
 ---
 
