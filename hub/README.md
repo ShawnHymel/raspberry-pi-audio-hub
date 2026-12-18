@@ -21,7 +21,11 @@ verified, correctly gain-staged analog capture.
                          Speaker clients (see client README)
 ```
 
-**Status:** analog capture working. Network distribution not yet implemented.
+**Status:** analog capture and Snapcast distribution working. Spotify and
+AirPlay sources not yet added.
+
+See also: [clients/sandy](../clients/sandy/README.md) for a speaker endpoint,
+and [docs/wifi-tuning.md](../docs/wifi-tuning.md) if running over Wi-Fi.
 
 ---
 
@@ -351,34 +355,18 @@ sudo nmcli connection delete netplan-wlan0-YourSSID
 > Deleting the active connection drops your SSH session. Chain the commands
 > with `&&` so the replacement comes up in the same breath.
 
-### Pin the BSSID (multi-AP networks)
+### Multi-AP networks
 
-If you have more than one access point, a stationary device will ping-pong
-between them. Symptoms: intermittent unreachability, ARP resolving while ping
-and SSH fail, and in `dmesg`:
-
-```
-wlan0: disconnect from AP aa:bb:.. for new auth to cc:dd:..
-```
-
-Each transition is a dropout. Find the strongest AP and pin to it:
-
-```bash
-sudo iw dev wlan0 scan | grep -E '^BSS|signal:|SSID:'
-sudo nmcli connection modify alfa 802-11-wireless.bssid AA:BB:CC:DD:EE:FF
-sudo nmcli connection up alfa
-```
-
-Verify it's holding — the count should stop increasing:
-
-```bash
-dmesg | grep -c 'for new auth to'
-```
-
-Also worth doing on the router: turn off **Roaming Assist** (or raise its RSSI
-threshold to −75/−80), and bind audio devices to a single AP if your firmware
-supports it. Put the hub and its clients on the **same** access point so audio
-never crosses a wireless mesh backhaul.
+> **Optional, and specific to this setup.** If you have more than one access
+> point, a stationary device will roam between them, and every transition is
+> an audio dropout. Symptoms, diagnosis and fixes — BSSID pinning, Roaming
+> Assist, DFS channels, power save — are in
+> [docs/wifi-tuning.md](../docs/wifi-tuning.md).
+>
+> The short version: **disable Roaming Assist on the router, pin the BSSID on
+> the client, and put the hub and all clients on the same AP.** Router-side AP
+> binding alone is not enough — it refuses the arrival but cannot prevent the
+> departure.
 
 ### Enable persistent logging
 
@@ -398,6 +386,95 @@ SystemMaxFileSize=10M
 
 ```bash
 sudo systemctl restart systemd-journald
+```
+
+---
+
+## Snapcast server
+
+Snapserver reads the ALSA capture device, encodes it, and distributes it to
+synchronised clients.
+
+### Install
+
+Debian ships an older release; take the upstream build. Check the current
+filename at [github.com/snapcast/snapcast/releases](https://github.com/snapcast/snapcast/releases)
+— the pattern is `snapserver_<version>-1_arm64_trixie.deb`.
+
+```bash
+cd ~
+wget https://github.com/snapcast/snapcast/releases/download/v0.35.0/snapserver_0.35.0-1_arm64_trixie.deb
+sudo apt install -y ./snapserver_0.35.0-1_arm64_trixie.deb
+```
+
+Use `apt install ./file.deb`, not `dpkg -i` — it resolves dependencies,
+including `avahi-daemon` for client discovery.
+
+### Configure
+
+```bash
+sudo cp /etc/snapserver.conf /etc/snapserver.conf.orig
+sudo nano /etc/snapserver.conf
+```
+
+The shipped file is heavily commented and worth keeping as reference. In the
+`[stream]` section:
+
+```ini
+[stream]
+source = alsa:///?name=Turntable&sampleformat=44100:16:2&device=hw:CARD=sndrpihifiberry&idle_threshold=10000&silence_threshold_percent=0.1
+
+sampleformat = 44100:16:2
+codec = flac
+buffer = 1000
+```
+
+| Setting | Why |
+|---|---|
+| `device=hw:CARD=...` | By name, not `hw:0` — card numbers shuffle across reboots |
+| `idle_threshold=10000` | Seconds of silence before the stream is marked idle. Long enough to ride through a gap between tracks, short enough to hand over to another source promptly. |
+| `silence_threshold_percent` | What counts as silence. Raise it if a noisy preamp keeps the stream awake with a dead turntable. |
+| `codec=flac` | Lossless, ~26 ms latency, roughly half the bandwidth of `pcm`. Use `pcm` only if you need zero added latency. |
+| `buffer=1000` | Milliseconds of sync buffer. The default is generous; reduce it only if latency matters in-room. |
+
+```bash
+sudo systemctl restart snapserver
+systemctl status snapserver
+```
+
+Web UI on `http://<host>:1780`.
+
+### Verify
+
+With a record playing, the server log should show one clean state change and
+stay there:
+
+```bash
+journalctl -u snapserver -f
+```
+
+```
+(PcmStream) State changed: Turntable, state: idle => playing
+```
+
+Repeated flapping between `playing` and `idle` means the silence threshold is
+cutting in during quiet passages — raise `silence_threshold_percent`.
+
+### Testing without a client
+
+The Snapcast web UI is itself a full client, so you can hear the stream from
+a browser before any endpoint exists. Open `http://<host>:1780` on another
+machine, unmute, and play a record. Better than a local loopback test —
+capture and playback on the same sound card contend for one clock domain and
+produce XRUNs that tell you nothing about the real setup.
+
+If you do want a local loopback anyway, install `snapclient` on the hub and
+point it at `tcp://127.0.0.1:1704` with the DAC side as the output — but
+**disable the service afterwards**, or it will keep reconnecting and confuse
+the client list:
+
+```bash
+sudo systemctl disable --now snapclient
 ```
 
 ---
@@ -428,17 +505,22 @@ if you're archiving records to files — that's a different job.
 | Mixer settings lost after reboot | `sudo alsactl store` |
 | Pi reachable by ARP but not ping/SSH | Wi-Fi roaming between APs, or client isolation |
 | Pi vanishes after `disable-wifi` | Profile pinned to an interface name instead of a MAC |
+| Pi won't rejoin after a router change | BSSID pin now stale, or the AP moved to a DFS channel |
 | `vcgencmd get_throttled` ≠ `0x0` | Under-voltage — check supply and cabling |
+| Stream flaps `playing` ⇄ `idle` | `silence_threshold_percent` too low for the preamp's noise floor |
+| XRUNs on a loopback test | Capture and playback contending on one sound card — use a separate client |
 
 ---
 
 ## Next steps
 
-- [ ] Snapserver with ALSA source
-- [ ] Snapclient on speaker device(s)
+- [x] Snapserver with ALSA source
+- [x] Snapclient on speaker device — see [clients/sandy](../clients/sandy/README.md)
 - [ ] librespot source (Spotify Connect)
 - [ ] shairport-sync source (AirPlay)
 - [ ] `meta://` source for priority-based auto-switching
+- [ ] Level matching between sources (vinyl captures ~5 dB below digital
+      sources by design, because of ADC headroom)
 
 ---
 

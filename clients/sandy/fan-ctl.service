@@ -1,0 +1,17 @@
+[Unit]
+Description=Cabinet fan controller (TMP102 + PWM fans + status LED)
+After=multi-user.target
+
+[Service]
+# systemd does not source anything, so point directly at the venv interpreter.
+# Adjust the paths if your username or install location differs.
+ExecStart=/home/sgmustadio/fan_ctl/.venv/bin/python /home/sgmustadio/fan_ctl/fan_ctl.py
+
+# Needed for the PWM sysfs exports under /sys/class/pwm.
+User=root
+
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
